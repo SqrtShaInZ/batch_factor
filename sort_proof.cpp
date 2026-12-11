@@ -1,3 +1,4 @@
+#include "batch.h"
 #include <pari/pari.h>
 #include <string.h>
 #include <vector>
@@ -82,7 +83,7 @@ void perform_ecm(double tlevel, int pm1B1) {
         ECM_LEVEL("T4", 250000, (430 * (tlevel - 25) / 5));
     }
 }
-int main(int argc, char* argv[]) {
+int sort_proof_main(int argc, char** argv) {
     bool sort = false, pure_num = false, out_num = false;
     int prove = 0, pm1B1 = 0;
     double tlevel = 0;

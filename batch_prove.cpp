@@ -1,3 +1,4 @@
+#include "batch.h"
 #include <fstream>
 #include <pari/pari.h>
 #include <stdio.h>

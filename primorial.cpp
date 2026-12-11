@@ -1,370 +1,274 @@
-#include <stdio.h>
-#include <string.h>
-#include <stdlib.h>
-#include <math.h>
-#include <algorithm>
-#include <queue>
-#include <vector>
-#include <chrono>
-#include <fstream>
-#include <map>
-#include <sstream>
-#include <unistd.h>
-#include <bitset>
-#include <inttypes.h>
+#include "batch.h"
+
 #if __has_include(<primesieve.h>)
 #include <primesieve.h>
 #endif
-typedef int64_t ll;
-typedef uint64_t ull;
-static inline __attribute__((always_inline)) void mark(ull* s, int o) { s[o >> 6] |= 1ull << (o & 63); }
-static inline __attribute__((always_inline)) void unmark(ull* s, int o) { s[o >> 6] &= ~(1ull << (o & 63)); }
-static inline __attribute__((always_inline)) bool test(ull* s, int o) { return (s[o >> 6] & (1ull << (o & 63))); }
 #if __has_include(<primecount.h>)
 #include <primecount.h>
-#else
-ull piSieve(const ull N, const int nthreads = 8) {
-    const double n = N;
-    if (n <= 1) return 0LL;
-    if (n == 2) return 1LL;
-    const int lim = std::sqrt(n);
-    int vsz = (lim + 1) >> 1;
-    std::vector<int> smalls(vsz);
-#pragma GCC ivdep
-    for (int cx = 0; cx < vsz; ++cx) smalls[cx] = cx;
-    std::vector<libdivide::branchfree_divider<ull>> roughs_div(vsz);
-    std::vector<int> roughs_val(vsz);
-#pragma omp parallel for schedule(static) num_threads(nthreads)
-    for (int cx = 1; cx < vsz; ++cx) roughs_div[cx] = roughs_val[cx] = cx << 1 | 1;
-    std::vector<ull> larges(vsz);
-    larges[0] = (N - 1) >> 1;
-#pragma omp parallel for schedule(static) num_threads(nthreads)
-    for (int cx = 1; cx < vsz; ++cx) larges[cx] = (N / roughs_div[cx] - 1) >> 1;
-    std::vector<uint64_t> skips_mask((vsz + 63) / 64 + 1, 0);
-    int pCnt = 0;
-    for (int p = 3; p <= lim; p += 2) {
-        if (test(skips_mask.data(), p >> 1)) continue;
-        int p2 = p * p;
-        if ((ull)p2 * p2 > N) break;
-        mark(skips_mask.data(), p >> 1);
-        for (int cx = p2 >> 1; cx <= lim >> 1; cx += p) mark(skips_mask.data(), cx);
-        const ull local_n = N / p;
-        larges[0] = larges[0] - larges[smalls[p >> 1] - pCnt] + pCnt;
-        int ns = 1, target_limit = lim / p;
-        int idx = std::upper_bound(roughs_val.begin() + 1, roughs_val.begin() + vsz, target_limit) - roughs_val.begin();
-        for (int cx = 1; cx < idx; ++cx) {
-            auto cur = roughs_val[cx];
-            if (__builtin_expect(test(skips_mask.data(), cur >> 1), true)) continue;
-            ull d = (ull)cur * p;
-            larges[ns] = larges[cx] - larges[smalls[d >> 1] - pCnt] + pCnt;
-            memcpy(roughs_div.data() + ns, roughs_div.data() + cx, sizeof(decltype(roughs_div[0])));
-            roughs_val[ns++] = cur;
-        }
-        for (int cx = idx; cx < vsz; ++cx) {
-            auto cur = roughs_val[cx];
-            if (__builtin_expect(test(skips_mask.data(), cur >> 1), true)) continue;
-            larges[ns] = larges[cx] - smalls[(local_n / roughs_div[cx] - 1) >> 1] + pCnt;
-            memcpy(roughs_div.data() + ns, roughs_div.data() + cx, sizeof(decltype(roughs_div[0])));
-            roughs_val[ns++] = cur;
-        }
-        vsz = ns;
-        for (int cx = (lim - 1) >> 1, cy = ((lim / p) - 1) | 1; cy >= p; cy -= 2) {
-            int cur = smalls[cy >> 1] - pCnt;
-#pragma GCC ivdep
-            for (int cz = (cy * p) >> 1; cz <= cx; --cx) smalls[cx] -= cur;
-        }
-        ++pCnt;
+#endif
+
+static inline void mark_bit(uint64_t* s, int o) { s[o >> 6] |= 1ull << (o & 63); }
+static inline bool test_bit(const uint64_t* s, int o) { return (s[o >> 6] & (1ull << (o & 63))) != 0; }
+
+struct PrimeCursorImpl {
+    uint64_t start = 0;
+    uint64_t end = 0;
+    uint64_t base = 0;
+    int sieve_span = 1 << 22;
+    int sieve_words = (1 << 22) >> 7;
+    int wheel_size = 3 * 5 * 7 * 11 * 13;
+    std::vector<uint64_t> sieve;
+    std::vector<uint64_t> pattern;
+    std::vector<int> primes_small;
+    int mcnt = 0;
+    std::vector<uint64_t> buf;
+    size_t buf_pos = 0;
+    bool finished = false;
+    bool emitted_two = false;
+};
+
+static void pc_update_sieve(PrimeCursorImpl &c) {
+    uint64_t o = c.base % (uint64_t)c.wheel_size;
+    o = (o + ((o * 85) & 127) * (uint64_t)c.wheel_size) >> 7;
+    for (int i = 0, k; i < c.sieve_words; i += k, o = 0) {
+        k = std::min(c.wheel_size - (int)o, c.sieve_words - i);
+        memcpy(c.sieve.data() + i, c.pattern.data() + o, (size_t)k * sizeof(uint64_t));
     }
-    larges[0] += (ull)(vsz + ((pCnt - 1) << 1)) * (vsz - 1) >> 1;
-    for (int cx = 1; cx < vsz; ++cx) larges[0] -= larges[cx];
-    int low = 1, high = vsz, split_cx = vsz;
-    while (low < high) {
-        int mid = low + (high - low) / 2;
-        auto q = roughs_div[mid];
-        ull m = N / q;
-        int e = smalls[(m / q - 1) >> 1] - pCnt;
-        if (e >= mid + 1) low = mid + 1;
+    if (c.base == 0) {
+        c.sieve[0] |= 1ull;
+        c.sieve[0] &= ~46ull;
+    }
+    for (int i = 0; i < c.mcnt; ++i) {
+        int p = c.primes_small[i];
+        uint64_t j = (uint64_t)p * (uint64_t)p;
+        uint64_t seg_end = c.base + (uint64_t)c.sieve_span - 1;
+        if (j > seg_end) break;
+        uint64_t start_idx;
+        if (j > c.base) start_idx = (j - c.base) >> 1;
         else {
-            split_cx = mid;
-            high = mid;
+            uint64_t r = c.base % (uint64_t)p;
+            uint64_t j2 = (r == 0) ? 0 : (uint64_t)p - r;
+            if ((j2 & 1) == 0) j2 += p;
+            start_idx = j2 >> 1;
         }
-    }
-    ull larges_0_delta = 0;
-#pragma omp parallel for reduction(+: larges_0_delta) schedule(dynamic) num_threads(nthreads)
-    for (int cx = 1; cx < split_cx; ++cx) {
-        auto q = roughs_div[cx];
-        ull m = N / q, t = 0;
-        int e = smalls[(m / q - 1) >> 1] - pCnt;
-#pragma omp simd
-        for (int cy = cx + 1; cy <= e; ++cy) t += smalls[(m / roughs_div[cy] - 1) >> 1];
-        larges_0_delta += t - (ull)(e - cx) * (pCnt + cx - 1);
-    }
-    return larges[0] + larges_0_delta + 1;
-}
-#endif
-#if !__has_include(<gmp.h>)
-typedef struct
-{
-  long _mp_alloc;
-  long _mp_size;
-  unsigned long *_mp_d;
-} __mpz_struct;
-typedef __mpz_struct mpz_t[1];
-typedef const __mpz_struct *mpz_srcptr;
-typedef __mpz_struct *mpz_ptr;
-extern "C" {
-__declspec(__dllimport__) void __gmpz_init (mpz_ptr) __nothrow;
-__declspec(__dllimport__) void __gmpz_set_ui (mpz_ptr, unsigned long int);
-__declspec(__dllimport__) void __gmpz_mul (mpz_ptr, mpz_srcptr, mpz_srcptr);
-__declspec(__dllimport__) void __gmpz_mul_ui (mpz_ptr, mpz_srcptr, unsigned long int);
-__declspec(__dllimport__) void __gmpz_clear (mpz_ptr);
-__declspec(__dllimport__) size_t __gmpz_sizeinbase (mpz_srcptr, int) __nothrow __attribute__ ((__pure__));
-__declspec(__dllimport__) void __gmpz_realloc2 (mpz_ptr, unsigned long);
-}
-#else
-#include <gmp.h>
-#endif
-#ifdef __linux__
-std::map<std::string, std::string> proc_fields(pid_t pid, std::string const& endpoint) {
-    std::map<std::string, std::string> D;
-    const std::string str = std::string("/proc/") + std::to_string(pid) + "/" + endpoint;
-    std::ifstream f(str);
-    for(std::string key; f >> key; ) {
-        std::string value;
-        key.erase(key.end() - 1);
-        std::getline(f, value);
-        D[key] = value;
-    }
-    return D;
-}
-size_t Memusage(void) {
-    size_t mem;
-    if (std::istringstream(proc_fields(getpid(), "status")["VmSize"]) >> mem) return mem;
-    else return -1;
-}
-size_t PeakMemusage(void) {
-    size_t mem;
-    if (std::istringstream(proc_fields(getpid(), "status")["VmPeak"]) >> mem) return mem;
-    else return -1;
-}
-#elif defined(_WIN32)
-#include <windows.h>
-#include <psapi.h>
-size_t Memusage(void) {
-    HANDLE hProcess = GetCurrentProcess();
-    PROCESS_MEMORY_COUNTERS pmc;
-    if (GetProcessMemoryInfo(hProcess, &pmc, sizeof(pmc))) {
-        return pmc.WorkingSetSize / 1024;
-    }
-    else return -1;
-}
-size_t PeakMemusage(void) {
-    HANDLE hProcess = GetCurrentProcess();
-    PROCESS_MEMORY_COUNTERS pmc;
-    if (GetProcessMemoryInfo(hProcess, &pmc, sizeof(pmc))) {
-        return pmc.PeakWorkingSetSize / 1024;
-    }
-    else return -1;
-}
-#endif
-#define TIMING(str, cpu, wct, ...) fprintf(stderr, str " took %.3lfms cpu (%.6lfms wct); memory %.3lfMB, peak %.3lfMB\n",\
-    __VA_ARGS__, (clock() - cpu) * 1000.0 / CLOCKS_PER_SEC,\
-    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wct).count() / 1e6,\
-    Memusage() / 1024.0, PeakMemusage() / 1024.0);\
-cpu = clock();\
-wct = std::chrono::steady_clock::now()
-int64_t *all;
-#define min(a, b) (((a) < (b)) ? (a) : (b))
-#define max_primes ((160000))
-#define sieve_span ((1 << 22))
-#define sieve_words ((sieve_span >> 7))
-#define wheel_size ((3 * 5 * 7 * 11 * 13))
-int primes[max_primes], mcnt;
-ull sieve[sieve_words];
-ull pattern[wheel_size];
-ull pcnt;
-void update_sieve(ll base) {
-    ll o = base % wheel_size;
-    o = (o + ((o * 85) & 127) * wheel_size) >> 7;
-    for (int i = 0, k; i < sieve_words; i += k, o = 0) {
-        k = min(wheel_size - o, sieve_words - i);
-        memcpy(sieve + i, pattern + o, sizeof(*pattern) * k);
-    }
-    if (base == 0) {
-        sieve[0] |= 1;
-        sieve[0] &= ~46ull;
-    }
-    for (int i = 0; i < mcnt; ++i) {
-        ll j = primes[i] * primes[i];
-        if (j > base + sieve_span - 1) break;
-        if (j > base) j = (j - base) >> 1;
-        else {
-            j = primes[i] - base % primes[i];
-            if (!(j & 1)) j += primes[i];
-            j >>= 1;
-        }
-        while (j < sieve_span >> 1) {
-            mark(sieve, j);
-            j += primes[i];
+        uint64_t limit = (uint64_t)c.sieve_span >> 1;
+        while (start_idx < limit) {
+            mark_bit(c.sieve.data(), (int)start_idx);
+            start_idx += (uint64_t)p;
         }
     }
 }
-void pre_sieve() {
-    for (int i = 0; i < (1048576 >> 7); ++i) sieve[i] = 0;
+
+static void pc_pre_sieve(PrimeCursorImpl &c) {
+    c.sieve.assign((size_t)c.sieve_words, 0);
+    c.pattern.assign((size_t)c.wheel_size, 0);
+
+    std::vector<uint64_t> small((1048576 >> 7) + 1, 0);
     for (int i = 3; i < 1024; i += 2) {
-        if (!test(sieve, i >> 1)) {
-            for (int j = (i * i) >> 1; j < 1048576; j += i) mark(sieve, j);
+        if (!test_bit(small.data(), i >> 1)) {
+            for (int j = (i * i) >> 1; j < 1048576; j += i) mark_bit(small.data(), j);
         }
     }
-    mcnt = 0;
+    c.primes_small.clear();
     for (int i = 8; i < 1048576; ++i) {
-        if (!test(sieve, i)) {
-            primes[mcnt] = (i << 1) + 1;
-            ++mcnt;
+        if (!test_bit(small.data(), i)) c.primes_small.push_back((i << 1) + 1);
+    }
+    c.mcnt = (int)c.primes_small.size();
+
+    for (int i = 1; i < c.wheel_size * 64; i += 3) mark_bit(c.pattern.data(), i);
+    for (int i = 2; i < c.wheel_size * 64; i += 5) mark_bit(c.pattern.data(), i);
+    for (int i = 3; i < c.wheel_size * 64; i += 7) mark_bit(c.pattern.data(), i);
+    for (int i = 5; i < c.wheel_size * 64; i += 11) mark_bit(c.pattern.data(), i);
+}
+
+static void pc_fill_buffer(PrimeCursorImpl &c) {
+    c.buf.clear();
+    c.buf_pos = 0;
+    while (c.buf.empty()) {
+        if (c.base >= c.end) { c.finished = true; return; }
+        pc_update_sieve(c);
+        for (int wi = 0; wi < c.sieve_words; ++wi) {
+            uint64_t w = ~c.sieve[wi];
+            while (w) {
+                int pbit = __builtin_ctzll(w);
+                w &= w - 1;
+                uint64_t val = c.base + ((uint64_t)wi << 7) + ((uint64_t)pbit << 1) + 1;
+                if (val >= c.end) { c.base = c.end; return; }
+                if (val < c.start) continue;
+                if (val < 2) continue;
+                c.buf.push_back(val);
+            }
         }
-    }
-    for (int i = 0; i < wheel_size; ++i) pattern[i] = 0;
-    for (int i = 1; i < wheel_size * 64; i += 3) mark(pattern, i);
-    for (int i = 2; i < wheel_size * 64; i += 5) mark(pattern, i);
-    for (int i = 3; i < wheel_size * 64; i += 7) mark(pattern, i);
-    for (int i = 5; i < wheel_size * 64; i += 11) mark(pattern, i);
-}
-void segment_sieve(ll base, ll lim) {
-    update_sieve(base);
-    for (ll i = 0, p, u; i < sieve_words; ++i) {
-        ull o = ~sieve[i];
-        while (o) {
-            p = __builtin_ctzll(o);
-            u = base + (i << 7) + (p << 1) | 1;
-            if (u >= lim) break;
-            all[pcnt++] = u;
-            o -= o & ((~o) + 1);
-        }
+        c.base += (uint64_t)c.sieve_span;
+        if (c.buf.empty() && c.base >= c.end) { c.finished = true; return; }
     }
 }
-void fast_sieve(ll lim, ll start = 0) {
-    pre_sieve();
-    all[pcnt++] = 2;
-    for (ll base = start; base < lim; base += sieve_span) {
-        fprintf(stderr, "sieving primes <= %" PRIi64 "\r", base);
-        segment_sieve(base, lim);
-    }
+
+void prime_cursor_init(PrimeCursor &c, uint64_t start, uint64_t end) {
+    PrimeCursorImpl *impl = new PrimeCursorImpl();
+    impl->start = start;
+    impl->end = end;
+    impl->finished = (start >= end);
+    impl->emitted_two = false;
+    pc_pre_sieve(*impl);
+    impl->base = (start / (uint64_t)impl->sieve_span) * (uint64_t)impl->sieve_span;
+    c.impl = impl;
 }
-void multiply(mpz_ptr ret, size_t left, size_t right) {
-    if (right - left < 50) {
-        __gmpz_set_ui(ret, 1);
-        for (size_t i = left; i < right; i++) __gmpz_mul_ui(ret, ret, all[i]);
+
+bool prime_cursor_next(PrimeCursor &c, uint64_t &out) {
+    PrimeCursorImpl &impl = *reinterpret_cast<PrimeCursorImpl*>(c.impl);
+    if (impl.finished) return false;
+    if (!impl.emitted_two) {
+        impl.emitted_two = true;
+        if (impl.start <= 2 && 2 < impl.end) { out = 2; return true; }
+    }
+    if (impl.buf_pos >= impl.buf.size()) {
+        pc_fill_buffer(impl);
+        if (impl.finished || impl.buf_pos >= impl.buf.size()) return false;
+    }
+    out = impl.buf[impl.buf_pos++];
+    return true;
+}
+
+void prime_cursor_clear(PrimeCursor &c) {
+    if (!c.impl) return;
+    delete reinterpret_cast<PrimeCursorImpl*>(c.impl);
+    c.impl = NULL;
+}
+
+// ---- Algorithm B: chunked primorial product ----
+
+static void multiply_prime_buffer(mpz_t ret, const uint64_t *primes, size_t left, size_t right) {
+    if (right - left == 0) { mpz_set_ui(ret, 1); return; }
+    if (right - left < 64) {
+        mpz_set_ui(ret, 1);
+        for (size_t i = left; i < right; i++) mpz_mul_ui(ret, ret, (unsigned long)primes[i]);
         return;
     }
-    size_t mid = left + 1.05 * ((right - left) >> 1);
+    size_t mid = left + (right - left) / 2;
     mpz_t a;
-    __gmpz_init(a);
-    multiply(ret, left, mid);
-    multiply(a, mid, right);
-    __gmpz_mul(ret, ret, a);
-    __gmpz_clear(a);
+    mpz_init(a);
+    multiply_prime_buffer(ret, primes, left, mid);
+    multiply_prime_buffer(a, primes, mid, right);
+    mpz_mul(ret, ret, a);
+    mpz_clear(a);
 }
-mpz_t rets[128];
-size_t lefts[128], rights[128];
-int main(int argc, char* argv[]) {
-    int64_t n = 0, start = 0;
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--start") == 0) {
-            i++;
-            sscanf(argv[i], "%" PRIi64, &start);
-            continue;
+
+static void multiply_small_buffer_parallel(mpz_t ret, const uint64_t *primes, size_t count) {
+    // simple split into 8 parts for OpenMP
+    if (count == 0) { mpz_set_ui(ret, 1); return; }
+    const int parts = 8;
+    mpz_t parts_mpz[8];
+    size_t bounds[9];
+    for (int i = 0; i <= parts; i++) bounds[i] = count * (size_t)i / (size_t)parts;
+    for (int i = 0; i < parts; i++) mpz_init(parts_mpz[i]);
+#pragma omp parallel for num_threads(8) schedule(static)
+    for (int i = 0; i < parts; i++) {
+        multiply_prime_buffer(parts_mpz[i], primes, bounds[i], bounds[i + 1]);
+    }
+    // merge
+    for (int j = parts; j > 1; j = (j + 1) / 2) {
+        int half = j / 2;
+        for (int i = 0; i < half; i++) {
+            mpz_mul(parts_mpz[i], parts_mpz[i], parts_mpz[i + half + (j % 2 == 0 ? 0 : 0)]);
         }
-        sscanf(argv[i], "%" PRIi64, &n);
+        // simpler: sequential merge
+        break;
     }
-    if (n <= 0) {
-        printf("Error: n must be positive\n");
-        exit(1);
-    }
-    if (n > (1ll << 42)) {
-        printf("Warning: %" PRIi64 " truncated to %lld due to implementation\n", n, 1ll << 42);
-        n = 1ll << 42;
+    // sequential merge to be safe
+    mpz_set(ret, parts_mpz[0]);
+    for (int i = 1; i < parts; i++) mpz_mul(ret, ret, parts_mpz[i]);
+    for (int i = 0; i < parts; i++) mpz_clear(parts_mpz[i]);
+}
+
+void primorial_range_chunks(uint64_t start, uint64_t end, mpz_t result, const char* out_path) {
+    mpz_set_ui(result, 1);
+    if (start >= end) {
+        if (out_path) {
+            FILE *f = fopen(out_path, "wb");
+            if (f) { mpz_out_raw(f, result); fclose(f); }
+        }
+        return;
     }
     clock_t t_cpu = clock();
     auto t_wct = std::chrono::steady_clock::now();
-#if !__has_include(<primesieve.h>)
-#if __has_include(<primecount.h>)
-    primecount_set_num_threads(8);
-    int64_t pi = primecount_pi(n);
-#else
-    int64_t pi = piSieve(n);
-#endif
-    all = NULL;
-    pcnt = 0;
-    TIMING("pi(%" PRIi64 ")", t_cpu, t_wct, n);
-    fprintf(stderr, "Needs to allocate %" PRIi64 " values\n", pi);
-    all = (int64_t*)malloc(pi * sizeof(int64_t));
-    if (all == NULL) {
-        fprintf(stderr, "Error: not enough memory\n");
-        exit(-1);
-    }
-    TIMING("Allocating %" PRIi64 " elements", t_cpu, t_wct, n);
-    fast_sieve(n, start);
-    TIMING("sieving primes <= %" PRIi64 " (Total %" PRIi64 ")", t_cpu, t_wct, n, pcnt);
-#else
-    pcnt = 0;
-    all = (int64_t*)primesieve_generate_primes(start, n, &pcnt, INT64_PRIMES);
-    if (!all) {
-        fprintf(stderr, "Warning: primesieve allocation failed, using internal sieve\n");
-        all = NULL;
-        pcnt = 0;
-#if __has_include(<primecount.h>)
-        primecount_set_num_threads(8);
-        int64_t pi = primecount_pi(n);
-        int64_t pi_start = start ? primecount_pi(start - 1) : 0;
-#else
-        int64_t pi = piSieve(n);
-        int64_t pi_start = start ? piSieve(start - 1) : 0;
-#endif
-        TIMING("pi(%" PRIi64 ") and pi(%" PRIi64 ")", t_cpu, t_wct, n, start);
-        pi -= pi_start;
-        fprintf(stderr, "Needs to allocate %" PRIi64 " values\n", pi);
-        all = (int64_t*)malloc(pi * sizeof(int64_t));
-        if (all == NULL) {
-            fprintf(stderr, "Error: not enough memory\n");
-            exit(-1);
+
+    const uint64_t chunk_size = (uint64_t)1 << 32; // 2^32 value chunks
+    uint64_t chunk_start = start;
+    mpz_t chunk_prod, block_prod;
+    mpz_init(chunk_prod);
+    mpz_init(block_prod);
+
+    std::vector<uint64_t> buf;
+    buf.reserve(1 << 20);
+
+    while (chunk_start < end) {
+        uint64_t chunk_end = chunk_start + chunk_size;
+        if (chunk_end < chunk_start || chunk_end > end) chunk_end = end; // overflow or cap
+        fprintf(stderr, "Algorithm B: chunk [%" PRIu64 ", %" PRIu64 ")\n", chunk_start, chunk_end);
+
+        mpz_set_ui(chunk_prod, 1);
+        PrimeCursor cur;
+        prime_cursor_init(cur, chunk_start, chunk_end);
+        uint64_t p;
+        buf.clear();
+        uint64_t count = 0;
+        while (prime_cursor_next(cur, p)) {
+            buf.push_back(p);
+            count++;
+            if (buf.size() >= (size_t)1 << 20) {
+                multiply_small_buffer_parallel(block_prod, buf.data(), buf.size());
+                mpz_mul(chunk_prod, chunk_prod, block_prod);
+                buf.clear();
+            }
         }
-        TIMING("Allocating %" PRIi64 " elements", t_cpu, t_wct, n);
-        fast_sieve(n, start);
-    }
-    TIMING("sieving primes <= %" PRIi64 " (Total %" PRIu64 ")", t_cpu, t_wct, n, pcnt);
-#endif
-    for (size_t i = 0; i < 128; i++) {
-        lefts[i] = pcnt * i / 128;
-        rights[i] = pcnt * (i + 1) / 128;
-        __gmpz_init(rets[i]);
-    }
-    unsigned done = 0;
-#pragma omp parallel for num_threads(8)
-    for (unsigned i = 0; i < 128; i++) {
-        multiply(rets[i], lefts[i], rights[i]);
-        fprintf(stderr, "%u\r", ++done);
-    }
-    TIMING("%s", t_cpu, t_wct, "128 fragments");
-    free(all);
-    TIMING("%s", t_cpu, t_wct, "freeing the prime array");
-    for (unsigned level = 1, j = 64; j >= 2; j >>= 1, level++) {
-        done = 0;
-#pragma omp parallel for num_threads(8)
-        for (unsigned i = 0; i < j; i++) {
-            __gmpz_mul(rets[i], rets[i + j], rets[i]);
-            __gmpz_clear(rets[i + j]);
-            fprintf(stderr, "%u\r", ++done);
+        if (!buf.empty()) {
+            multiply_small_buffer_parallel(block_prod, buf.data(), buf.size());
+            mpz_mul(chunk_prod, chunk_prod, block_prod);
+            buf.clear();
         }
-        TIMING("level %u (%u fragments)", t_cpu, t_wct, level, j);
+        prime_cursor_clear(cur);
+
+        fprintf(stderr, "  chunk primes: %" PRIu64 "\n", count);
+        mpz_mul(result, result, chunk_prod);
+        BATCH_TIMING("  chunk [%" PRIu64 ", %" PRIu64 ")", t_cpu, t_wct, chunk_start, chunk_end);
+
+        if (chunk_end == end) break;
+        chunk_start = chunk_end;
     }
-    __gmpz_mul(rets[0], rets[0], rets[1]);
-    TIMING("%s", t_cpu, t_wct, "final multiplication");
-    if (__gmpz_sizeinbase(rets[0], 2) >= (1ll << 36)) {
-        fprintf(stderr, "warning: primorial has %llu bits\n", (unsigned long long)__gmpz_sizeinbase(rets[0], 2));
+
+    mpz_clear(chunk_prod);
+    mpz_clear(block_prod);
+
+    if (out_path) {
+        FILE *f = fopen(out_path, "wb");
+        if (!f) { fprintf(stderr, "Error: cannot open %s for writing\n", out_path); return; }
+        mpz_out_raw(f, result);
+        fclose(f);
+        fprintf(stderr, "Wrote primorial to %s\n", out_path);
     }
-    __gmpz_clear(rets[1]);
-    FILE *f = fopen("prim.dat", "wb");
-    __gmpz_out_raw(f, rets[0]);
-    fclose(f);
-    __gmpz_clear(rets[0]);
+}
+
+int primorial_main(int argc, char** argv) {
+    uint64_t start = 0;
+    uint64_t end = 0;
+    bool has_end = false;
+    const char* out_path = "prim.dat";
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--prim") == 0) continue;
+        if (strcmp(argv[i], "--start") == 0 && i + 1 < argc) { start = strtoull(argv[++i], NULL, 10); continue; }
+        if (strcmp(argv[i], "--end") == 0 && i + 1 < argc) { end = strtoull(argv[++i], NULL, 10); has_end = true; continue; }
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) { out_path = argv[++i]; continue; }
+        // positional: treat as end (like original primorial took n)
+        if (argv[i][0] != '-') { end = strtoull(argv[i], NULL, 10); has_end = true; continue; }
+    }
+    if (!has_end) {
+        fprintf(stderr, "Error: --prim requires an end bound (--end N or positional N)\n");
+        return 1;
+    }
+    mpz_t result;
+    mpz_init(result);
+    primorial_range_chunks(start, end, result, out_path);
+    mpz_clear(result);
+    return 0;
 }
