@@ -9,11 +9,11 @@ static bool has_arg(int argc, char** argv, const char* name) {
 static void usage(const char* prog) {
     fprintf(stderr, "Usage:\n");
     fprintf(stderr, "  %s --prim [--start S] [--end E] [-o out.dat] [N]\n", prog);
-    fprintf(stderr, "  %s --batch [--start S] [--end E] [-i infile] [-o outfile] [--primorial primfile] [expression]\n", prog);
+    fprintf(stderr, "  %s --batch [--start S] [--end E] [-i infile] [-o outfile] [--primorial primfile] [--ecm T] [--pm1 B1] [-s] [-p] [expression]\n", prog);
     fprintf(stderr, "  %s --sort [sort_proof options...]\n", prog);
     fprintf(stderr, "\nModes:\n");
     fprintf(stderr, "  --prim   Compute primorial (Algorithm B, 2^32 chunks)\n");
-    fprintf(stderr, "  --batch  Batch factorization (Algorithm A for KBNC_K/Ca/Cb, Algorithm B+tree GCD otherwise)\n");
+    fprintf(stderr, "  --batch  Batch factorization + optional sort/proof/ECM pipeline\n");
     fprintf(stderr, "  --sort   Sort/proof/filter numbers (sort_proof)\n");
 }
 
@@ -44,16 +44,14 @@ int main(int argc, char** argv) {
             break;
         }
         if (argv[i][0] != '-') {
-            // positional arg could be an expression/number
             has_batch_args = true;
             break;
         }
     }
 
     if (has_batch_args) {
-        fprintf(stderr, "Error: batch arguments provided but no --batch specified. Use --batch for batch factorization mode (or --prim/--sort).\n");
-        usage(argv[0]);
-        return 1;
+        // streamline: default to batch mode when expression/range args are given
+        return batch_main(argc, argv);
     }
 
     usage(argv[0]);

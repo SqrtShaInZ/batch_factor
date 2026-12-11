@@ -16,7 +16,7 @@ struct PrimeCursorImpl {
     uint64_t base = 0;
     int sieve_span = 1 << 22;
     int sieve_words = (1 << 22) >> 7;
-    int wheel_size = 3 * 5 * 7 * 11 * 13;
+    int wheel_size = 3 * 5 * 7 * 11;
     std::vector<uint64_t> sieve;
     std::vector<uint64_t> pattern;
     std::vector<int> primes_small;
@@ -64,13 +64,13 @@ static void pc_pre_sieve(PrimeCursorImpl &c) {
     c.pattern.assign((size_t)c.wheel_size, 0);
 
     std::vector<uint64_t> small((1048576 >> 7) + 1, 0);
-    for (int i = 3; i < 1024; i += 2) {
+    for (int i = 3; i < 1450; i += 2) {
         if (!test_bit(small.data(), i >> 1)) {
             for (int j = (i * i) >> 1; j < 1048576; j += i) mark_bit(small.data(), j);
         }
     }
     c.primes_small.clear();
-    for (int i = 8; i < 1048576; ++i) {
+    for (int i = 6; i < 1048576; ++i) {
         if (!test_bit(small.data(), i)) c.primes_small.push_back((i << 1) + 1);
     }
     c.mcnt = (int)c.primes_small.size();

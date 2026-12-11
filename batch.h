@@ -2,6 +2,7 @@
 #define BATCH_H
 
 #include <gmp.h>
+#include <gmpxx.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,5 +107,9 @@ int batch_main(int argc, char** argv);
 
 // ---- sort/proof (sort_proof.cpp) ----
 int sort_proof_main(int argc, char** argv);
+int sort_proof_core(bool sort, int prove, double tlevel, int pm1B1, bool out_num, std::ostream &outf);
+extern std::vector<mpz_class> nums, gcds;
+extern std::vector<std::string> strs;
+extern size_t *indexs;
 
 #endif

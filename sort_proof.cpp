@@ -7,10 +7,11 @@
 #include <ecm.h>
 #include <signal.h>
 #include <chrono>
-#include "gw_utility.c"
+#include "gw_utility.new.h"
+#include <iostream>
 #define PARALLEL_FOR _Pragma("omp parallel for num_threads(8)")
 size_t lefts[129], rights[129];
-size_t *indexs;
+size_t *indexs = NULL;
 std::vector<mpz_class> nums, gcds;
 std::vector<std::string> strs;
 static int prime_arr[128];
@@ -83,85 +84,16 @@ void perform_ecm(double tlevel, int pm1B1) {
         ECM_LEVEL("T4", 250000, (430 * (tlevel - 25) / 5));
     }
 }
-int sort_proof_main(int argc, char** argv) {
-    bool sort = false, pure_num = false, out_num = false;
-    int prove = 0, pm1B1 = 0;
-    double tlevel = 0;
-    std::ios::sync_with_stdio(false);
-    std::ifstream inf;
-    std::ofstream outf;
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-i") == 0) {
-            i++;
-            inf = std::ifstream(argv[i], std::ios_base::in | std::ios::binary);
-            continue;
-        }
-        if (strcmp(argv[i], "-o") == 0) {
-            i++;
-            outf = std::ofstream(argv[i], std::ios_base::app | std::ios::binary);
-            continue;
-        }
-        if (strcmp(argv[i], "-s") == 0) {
-            sort = true;
-            continue;
-        }
-        if (strcmp(argv[i], "-p") == 0) {
-            prove = 1;
-            continue;
-        }
-        if (strcmp(argv[i], "--ecm") == 0) {
-            prove = -1;
-            i++;
-            sscanf(argv[i], "%lf", &tlevel);
-            continue;
-        }
-        if (strcmp(argv[i], "--pm1") == 0) {
-            prove = -1;
-            i++;
-            sscanf(argv[i], "%d", &pm1B1);
-            continue;
-        }
-        if (strcmp(argv[i], "--pure-num") == 0) {
-            pure_num = true;
-            continue;
-        }
-        if (strcmp(argv[i], "--out-num") == 0) {
-            out_num = true;
-            continue;
-        }
+int sort_proof_core(bool sort, int prove, double tlevel, int pm1B1, bool out_num, std::ostream &outf) {
+    (void)out_num;
+    if (indexs == NULL) {
+        indexs = (size_t*)malloc(nums.size() * sizeof(size_t));
+    } else {
+        indexs = (size_t*)realloc(indexs, nums.size() * sizeof(size_t));
     }
-    pari_init_opts (1ul<<23, 0, INIT_JMPm | INIT_DFTm | INIT_noIMTm);
-    paristack_setsize (1ul<<23, 1ul<<31);
-    if (sizeof (long int) * CHAR_BIT >= 64)
-        sd_threadsizemax ("1G", d_SILENT);
-    pari_mt_init ();
+    for (size_t i = 0; i < nums.size(); i++) indexs[i] = i;
     auto t = std::chrono::steady_clock::now();
     size_t done = 0;
-    signal(SIGFPE, pari_eval_crash);
-    while (!inf.eof()) {
-        std::string tmp;
-        std::getline(inf, tmp);
-        if (tmp.empty()) continue;
-        nums.push_back(mpz_class{0});
-        gcds.push_back(mpz_class{1});
-        if (pure_num) mpz_set_str(nums.back().get_mpz_t(), tmp.data(), 10);
-        else cm_pari_eval_int(nums.back().get_mpz_t(), tmp.data());
-        if (out_num) {
-            strs.push_back("");
-            strs.back().resize(mpz_sizeinbase(nums.back().get_mpz_t(), 10) + 2);
-            mpz_get_str(strs.back().data(), 10, nums.back().get_mpz_t());
-            while (strs.back().back() == '\0') strs.back().pop_back();
-        }
-        else strs.push_back(tmp);
-        if (++done % 1000 == 0) fprintf(stderr, "%lu\r", done);
-    }
-    signal(SIGFPE, NULL);
-    indexs = (size_t*)malloc(nums.size() * sizeof(size_t));
-    for (size_t i = 0; i < nums.size(); i++) indexs[i] = i;
-    fprintf(stderr, "evaluation of %lu numbers took %.6lf ms\n", nums.size(),
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count() / 1e6);
-    t = std::chrono::steady_clock::now();
-    pari_close ();
     if (!sort) goto output_entry;
     for (size_t i = 0; i <= 128; i++) {
         lefts[i] = nums.size() * i / 128;
@@ -242,4 +174,89 @@ output_entry:
         }
     }
     return 0;
+}
+
+int sort_proof_main(int argc, char** argv) {
+    bool sort = false, pure_num = false, out_num = false;
+    int prove = 0, pm1B1 = 0;
+    double tlevel = 0;
+    std::ios::sync_with_stdio(false);
+    std::ifstream inf;
+    std::ofstream outf;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-i") == 0) {
+            i++;
+            inf = std::ifstream(argv[i], std::ios_base::in | std::ios::binary);
+            continue;
+        }
+        if (strcmp(argv[i], "-o") == 0) {
+            i++;
+            outf = std::ofstream(argv[i], std::ios_base::app | std::ios::binary);
+            continue;
+        }
+        if (strcmp(argv[i], "-s") == 0) {
+            sort = true;
+            continue;
+        }
+        if (strcmp(argv[i], "-p") == 0) {
+            prove = 1;
+            continue;
+        }
+        if (strcmp(argv[i], "--ecm") == 0) {
+            prove = -1;
+            i++;
+            sscanf(argv[i], "%lf", &tlevel);
+            continue;
+        }
+        if (strcmp(argv[i], "--pm1") == 0) {
+            prove = -1;
+            i++;
+            sscanf(argv[i], "%d", &pm1B1);
+            continue;
+        }
+        if (strcmp(argv[i], "--pure-num") == 0) {
+            pure_num = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--out-num") == 0) {
+            out_num = true;
+            continue;
+        }
+    }
+    pari_init_opts (1ul<<23, 0, INIT_JMPm | INIT_DFTm | INIT_noIMTm);
+    paristack_setsize (1ul<<23, 1ul<<31);
+    if (sizeof (long int) * CHAR_BIT >= 64)
+        sd_threadsizemax ("1G", d_SILENT);
+    pari_mt_init ();
+    auto t = std::chrono::steady_clock::now();
+    size_t done = 0;
+    signal(SIGFPE, pari_eval_crash);
+    std::istream *in = &std::cin;
+    if (inf.is_open()) in = &inf;
+    while (!in->eof()) {
+        std::string tmp;
+        std::getline(*in, tmp);
+        if (tmp.empty()) continue;
+        nums.push_back(mpz_class{0});
+        gcds.push_back(mpz_class{1});
+        if (pure_num) mpz_set_str(nums.back().get_mpz_t(), tmp.data(), 10);
+        else cm_pari_eval_int(nums.back().get_mpz_t(), tmp.data());
+        if (out_num) {
+            strs.push_back("");
+            strs.back().resize(mpz_sizeinbase(nums.back().get_mpz_t(), 10) + 2);
+            mpz_get_str(strs.back().data(), 10, nums.back().get_mpz_t());
+            while (!strs.back().empty() && strs.back().back() == '\0') strs.back().pop_back();
+        }
+        else strs.push_back(tmp);
+        if (++done % 1000 == 0) fprintf(stderr, "%lu\r", done);
+    }
+    signal(SIGFPE, NULL);
+    indexs = (size_t*)malloc(nums.size() * sizeof(size_t));
+    for (size_t i = 0; i < nums.size(); i++) indexs[i] = i;
+    fprintf(stderr, "evaluation of %lu numbers took %.6lf ms\n", nums.size(),
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count() / 1e6);
+    pari_close ();
+    std::ostream *out = &std::cout;
+    if (outf.is_open()) out = &outf;
+    return sort_proof_core(sort, prove, tlevel, pm1B1, out_num, *out);
 }
