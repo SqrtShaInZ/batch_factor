@@ -1,0 +1,1 @@
+/usr/bin/c++ -no-pie -Wl,--dependency-file=CMakeFiles/primepi.dir/link.d CMakeFiles/primepi.dir/src/primepi/li.cpp.o -o primepi  -lm /usr/lib/gcc/x86_64-linux-gnu/13/libgomp.so /usr/lib/x86_64-linux-gnu/libpthread.a
