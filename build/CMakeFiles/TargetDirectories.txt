@@ -1,0 +1,9 @@
+/mnt/c/Users/lufm1510/Documents/my_code/batch_factor/build/CMakeFiles/gw_utility_c.dir
+/mnt/c/Users/lufm1510/Documents/my_code/batch_factor/build/CMakeFiles/numtool.dir
+/mnt/c/Users/lufm1510/Documents/my_code/batch_factor/build/CMakeFiles/primepi.dir
+/mnt/c/Users/lufm1510/Documents/my_code/batch_factor/build/CMakeFiles/edit_cache.dir
+/mnt/c/Users/lufm1510/Documents/my_code/batch_factor/build/CMakeFiles/rebuild_cache.dir
+/mnt/c/Users/lufm1510/Documents/my_code/batch_factor/build/CMakeFiles/list_install_components.dir
+/mnt/c/Users/lufm1510/Documents/my_code/batch_factor/build/CMakeFiles/install.dir
+/mnt/c/Users/lufm1510/Documents/my_code/batch_factor/build/CMakeFiles/install/local.dir
+/mnt/c/Users/lufm1510/Documents/my_code/batch_factor/build/CMakeFiles/install/strip.dir

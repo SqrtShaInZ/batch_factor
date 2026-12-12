@@ -5,7 +5,14 @@ w woltman
 g giants
 */
 
+#ifndef GW_UTILITY_NEW_H
+#define GW_UTILITY_NEW_H
+
 #include <gmp.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 void small_base_exp ( mpz_ptr mr, double db, mpz_srcptr me, mpz_srcptr mn );
 void medium_base_exp ( mpz_ptr mr, double db, mpz_srcptr me, mpz_srcptr mn );
@@ -15,3 +22,9 @@ void gw_powm ( mpz_ptr mr, mpz_srcptr mb_inp, mpz_srcptr me, mpz_srcptr mn );
 
 /*****************************************************************************/
 /*****************************************************************************/
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
