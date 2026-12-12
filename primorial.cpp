@@ -1,6 +1,4 @@
 #include "batch.h"
-#include <cstring>
-#include <string>
 
 #if __has_include(<primesieve.h>)
 #include <primesieve.h>
@@ -65,26 +63,22 @@ static void pc_pre_sieve(PrimeCursorImpl &c) {
     c.sieve.assign((size_t)c.sieve_words, 0);
     c.pattern.assign((size_t)c.wheel_size, 0);
 
-    // small holds odd numbers up to 2*1048576+1; index = n>>1
-    const int small_limit = 1048576;
-    std::vector<uint64_t> small(((small_limit + 64) >> 6) + 2, 0);
-    for (int i = 3; i < 2048; i += 2) {
+    std::vector<uint64_t> small((1048576 >> 7) + 1, 0);
+    for (int i = 3; i < 1450; i += 2) {
         if (!test_bit(small.data(), i >> 1)) {
-            int start = (i * i) >> 1;
-            for (int j = start; j <= small_limit; j += i) mark_bit(small.data(), j);
+            for (int j = (i * i) >> 1; j < 1048576; j += i) mark_bit(small.data(), j);
         }
     }
     c.primes_small.clear();
-    for (int i = 6; i <= small_limit; ++i) {
+    for (int i = 6; i < 1048576; ++i) {
         if (!test_bit(small.data(), i)) c.primes_small.push_back((i << 1) + 1);
     }
     c.mcnt = (int)c.primes_small.size();
 
-    int pattern_bits = c.wheel_size * 64;
-    for (int i = 1; i < pattern_bits; i += 3) mark_bit(c.pattern.data(), i);
-    for (int i = 2; i < pattern_bits; i += 5) mark_bit(c.pattern.data(), i);
-    for (int i = 3; i < pattern_bits; i += 7) mark_bit(c.pattern.data(), i);
-    for (int i = 5; i < pattern_bits; i += 11) mark_bit(c.pattern.data(), i);
+    for (int i = 1; i < c.wheel_size * 64; i += 3) mark_bit(c.pattern.data(), i);
+    for (int i = 2; i < c.wheel_size * 64; i += 5) mark_bit(c.pattern.data(), i);
+    for (int i = 3; i < c.wheel_size * 64; i += 7) mark_bit(c.pattern.data(), i);
+    for (int i = 5; i < c.wheel_size * 64; i += 11) mark_bit(c.pattern.data(), i);
 }
 
 static void pc_fill_buffer(PrimeCursorImpl &c) {
@@ -142,6 +136,8 @@ void prime_cursor_clear(PrimeCursor &c) {
     c.impl = NULL;
 }
 
+// ---- Algorithm B: chunked primorial product ----
+
 static void multiply_prime_buffer(mpz_t ret, const uint64_t *primes, size_t left, size_t right) {
     if (right - left == 0) { mpz_set_ui(ret, 1); return; }
     if (right - left < 64) {
@@ -159,6 +155,7 @@ static void multiply_prime_buffer(mpz_t ret, const uint64_t *primes, size_t left
 }
 
 static void multiply_small_buffer_parallel(mpz_t ret, const uint64_t *primes, size_t count) {
+    // simple split into 8 parts for OpenMP
     if (count == 0) { mpz_set_ui(ret, 1); return; }
     const int parts = 8;
     mpz_t parts_mpz[8];
@@ -169,6 +166,16 @@ static void multiply_small_buffer_parallel(mpz_t ret, const uint64_t *primes, si
     for (int i = 0; i < parts; i++) {
         multiply_prime_buffer(parts_mpz[i], primes, bounds[i], bounds[i + 1]);
     }
+    // merge
+    for (int j = parts; j > 1; j = (j + 1) / 2) {
+        int half = j / 2;
+        for (int i = 0; i < half; i++) {
+            mpz_mul(parts_mpz[i], parts_mpz[i], parts_mpz[i + half + (j % 2 == 0 ? 0 : 0)]);
+        }
+        // simpler: sequential merge
+        break;
+    }
+    // sequential merge to be safe
     mpz_set(ret, parts_mpz[0]);
     for (int i = 1; i < parts; i++) mpz_mul(ret, ret, parts_mpz[i]);
     for (int i = 0; i < parts; i++) mpz_clear(parts_mpz[i]);
@@ -197,7 +204,7 @@ void primorial_range_chunks(uint64_t start, uint64_t end, mpz_t result, const ch
 
     while (chunk_start < end) {
         uint64_t chunk_end = chunk_start + chunk_size;
-        if (chunk_end < chunk_start || chunk_end > end) chunk_end = end;
+        if (chunk_end < chunk_start || chunk_end > end) chunk_end = end; // overflow or cap
         fprintf(stderr, "Algorithm B: chunk [%" PRIu64 ", %" PRIu64 ")\n", chunk_start, chunk_end);
 
         mpz_set_ui(chunk_prod, 1);
@@ -242,39 +249,26 @@ void primorial_range_chunks(uint64_t start, uint64_t end, mpz_t result, const ch
     }
 }
 
-static void usage_primorial(const char* prog) {
-    fprintf(stderr, "Usage: %s primorial --start START --end END -o OUT_PATH\n", prog);
-}
-
 int primorial_main(int argc, char** argv) {
     uint64_t start = 0;
     uint64_t end = 0;
-    bool has_start = false;
     bool has_end = false;
-    std::string out_path;
-
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--start") == 0 && i + 1 < argc) { start = strtoull(argv[++i], NULL, 10); has_start = true; continue; }
+    const char* out_path = "prim.dat";
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--prim") == 0) continue;
+        if (strcmp(argv[i], "--start") == 0 && i + 1 < argc) { start = strtoull(argv[++i], NULL, 10); continue; }
         if (strcmp(argv[i], "--end") == 0 && i + 1 < argc) { end = strtoull(argv[++i], NULL, 10); has_end = true; continue; }
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) { out_path = argv[++i]; continue; }
-        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) { usage_primorial(argv[0]); return 0; }
-        fprintf(stderr, "Error: unknown option '%s'\n", argv[i]);
-        usage_primorial(argv[0]);
+        // positional: treat as end (like original primorial took n)
+        if (argv[i][0] != '-') { end = strtoull(argv[i], NULL, 10); has_end = true; continue; }
+    }
+    if (!has_end) {
+        fprintf(stderr, "Error: --prim requires an end bound (--end N or positional N)\n");
         return 1;
     }
-    if (!has_start || !has_end || out_path.empty()) {
-        fprintf(stderr, "Error: --start, --end, and -o are required\n");
-        usage_primorial(argv[0]);
-        return 1;
-    }
-    if (start >= end) {
-        fprintf(stderr, "Error: --start must be less than --end\n");
-        return 1;
-    }
-
     mpz_t result;
     mpz_init(result);
-    primorial_range_chunks(start, end, result, out_path.c_str());
+    primorial_range_chunks(start, end, result, out_path);
     mpz_clear(result);
     return 0;
 }

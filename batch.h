@@ -18,9 +18,6 @@
 #include <sstream>
 #include <map>
 #include <utility>
-#include <iostream>
-
-#include "candidate.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -79,12 +76,22 @@ static inline size_t batch_peak_memusage_kb(void) { return (size_t)-1; }
     (wct) = std::chrono::steady_clock::now(); \
 } while(0)
 
-struct PrimeCursor { void *impl; };
+// ---- primorial / prime streaming (primorial.cpp) ----
+struct PrimeCursor {
+    void *impl; // opaque
+};
+
 void prime_cursor_init(PrimeCursor &c, uint64_t start, uint64_t end);
-bool prime_cursor_next(PrimeCursor &c, uint64_t &out);
+bool prime_cursor_next(PrimeCursor &c, uint64_t &out); // returns false when exhausted
 void prime_cursor_clear(PrimeCursor &c);
+
+// Algorithm B: multiply primes in [start, end) into result (result must be inited).
+// Processes in 2^32 value chunks. Writes result to out_path if non-null.
 void primorial_range_chunks(uint64_t start, uint64_t end, mpz_t result, const char* out_path);
 
+int primorial_main(int argc, char** argv);
+
+// ---- batch / treegcd (treegcd.cpp) ----
 enum BatchType {
     BATCH_NONE = 0,
     BATCH_KBNC_K,
@@ -92,15 +99,17 @@ enum BatchType {
     BATCH_KBNC_N,
     BATCH_KBNC_CA,
     BATCH_KBNC_CB,
-    BATCH_PHI_BASE,
+    BATCH_PHI_BASE, // Phi(k, b-var)  variable base
     BATCH_ARBITRARY
 };
 
-int primorial_main(int argc, char** argv);
-int factor_main(int argc, char** argv);
-int sort_main(int argc, char** argv);
-int test_main(int argc, char** argv);
-int ecm_main(int argc, char** argv);
-int prove_main(int argc, char** argv);
+int batch_main(int argc, char** argv);
+
+// ---- sort/proof (sort_proof.cpp) ----
+int sort_proof_main(int argc, char** argv);
+int sort_proof_core(bool sort, int prove, double tlevel, int pm1B1, bool out_num, std::ostream &outf);
+extern std::vector<mpz_class> nums, gcds;
+extern std::vector<std::string> strs;
+extern size_t *indexs;
 
 #endif

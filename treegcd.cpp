@@ -1,14 +1,7 @@
 #include "batch.h"
-#include "pipeline.h"
-#include "pari_utils.h"
 #include <iostream>
 #include <gmpxx.h>
 #include <pari/pari.h>
-#include <fstream>
-#include <vector>
-#include <string>
-#include <algorithm>
-#include <cstring>
 
 #define PARALLEL_FOR _Pragma("omp parallel for num_threads(8)")
 
@@ -296,15 +289,10 @@ static size_t evaluate(mpz_t*& nums, char**& strs, const char* input_c, BatchInf
         return length;
     }
 
-    // Phi(k-var, b)  => k ranges from var_int to k_int
+    // Phi(k-var, b)
     if (sscanf(input, "Phi(%lu-%lu,%lu)", &k_int, &var_int, &b_int) == 3) {
-        unsigned long k_end = k_int;
-        unsigned long k_start = var_int;
-        if (k_end < k_start) { mpz_clears(k,b,n,c,var,num,NULL); return 0; }
-        length = (size_t)(k_end - k_start) + 1;
-        nums = (mpz_t*)malloc(length * sizeof(mpz_t));
-        strs = (char**)malloc(length * sizeof(char*));
-        for (size_t i = 0; i < length; i++) strs[i] = (char*)malloc(4096);
+        unsigned long k_start = k_int;
+        EVALUATE_INIT_INT(k_int);
         PARALLEL_FOR for (size_t i = 0; i < length; i++) {
             mpz_init(nums[i]);
             cyclotomic_eval(nums[i], (uint64_t)(k_start + i), b_int);
@@ -316,15 +304,10 @@ static size_t evaluate(mpz_t*& nums, char**& strs, const char* input_c, BatchInf
         return length;
     }
 
-    // Phi(k, b-var) => b ranges from var_int to b_int
+    // Phi(k, b-var)
     if (sscanf(input, "Phi(%lu,%lu-%lu)", &k_int, &b_int, &var_int) == 3) {
-        unsigned long b_end = b_int;
-        unsigned long b_start = var_int;
-        if (b_end < b_start) { mpz_clears(k,b,n,c,var,num,NULL); return 0; }
-        length = (size_t)(b_end - b_start) + 1;
-        nums = (mpz_t*)malloc(length * sizeof(mpz_t));
-        strs = (char**)malloc(length * sizeof(char*));
-        for (size_t i = 0; i < length; i++) strs[i] = (char*)malloc(4096);
+        unsigned long b_start = b_int;
+        EVALUATE_INIT_INT(b_int);
         PARALLEL_FOR for (size_t i = 0; i < length; i++) {
             mpz_init(nums[i]);
             cyclotomic_eval(nums[i], k_int, (uint64_t)(b_start + i));
@@ -441,14 +424,6 @@ static void tree_gcd(mpz_t *gcd, mpz_srcptr n, mpz_t *m, int no_m, clock_t t_cpu
     int levels;
     int i, j;
     if (no_m <= 0) return;
-    if (no_m == 1) {
-        mpz_t r;
-        mpz_init(r);
-        mpz_mod(r, n, m[0]);
-        mpz_gcd(gcd[0], r, m[0]);
-        mpz_clear(r);
-        return;
-    }
     for (i = no_m, levels = 1; i > 1; i = (i + 1) / 2, levels++);
     tree = (mpz_t **)malloc(levels * sizeof(mpz_t *));
     width = (int *)malloc(levels * sizeof(int));
@@ -584,72 +559,150 @@ static int run_tree_gcd_on_file_primorial(mpz_t *nums, mpz_t *denoms, size_t len
     return 0;
 }
 
+static void output_results(FILE *outf, mpz_t *nums, mpz_t *denoms, char **strs, size_t length) {
+    for (size_t i = 0; i < length; i++) {
+        if (mpz_cmp_ui(denoms[i], 1) == 0) fputs(strs[i], outf);
+        else gmp_fprintf(outf, "(%s)/%Zd", strs[i], denoms[i]);
+        fputc('\n', outf);
+    }
+    fflush(outf);
+}
+
 static bool is_batch_expression(const char *s) {
+    // quick heuristic: contains '(' or 'Phi' or matches KBNC patterns
     if (!s) return false;
     if (strstr(s, "Phi(") != NULL) return true;
+    // look for pattern chars
     if (strchr(s, '^') != NULL && strchr(s, '-') != NULL) return true;
     return false;
 }
 
-static int load_numbers_from_file(const std::string &in_path, mpz_t *&nums, mpz_t *&denoms, char **&strs, size_t &length, bool pure_num) {
-    std::ifstream inf(in_path, std::ios_base::in | std::ios::binary);
-    if (!inf) { fprintf(stderr, "Error: cannot open %s\n", in_path.c_str()); return 1; }
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(inf, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
-        lines.push_back(line);
-    }
-    length = lines.size();
-    if (length == 0) { fprintf(stderr, "Error: no input numbers in %s\n", in_path.c_str()); return 1; }
-    nums = (mpz_t*)malloc(length * sizeof(mpz_t));
-    denoms = (mpz_t*)malloc(length * sizeof(mpz_t));
-    strs = (char**)malloc(length * sizeof(char*));
-    ensure_pari_init();
-    for (size_t i = 0; i < length; i++) {
-        mpz_init(nums[i]);
-        mpz_init_set_ui(denoms[i], 1);
-        strs[i] = (char*)malloc(lines[i].size() + 64);
-        if (pure_num) {
-            if (mpz_set_str(nums[i], lines[i].c_str(), 10) != 0) mpz_set_str(nums[i], lines[i].c_str(), 0);
-        } else {
-            if (mpz_set_str(nums[i], lines[i].c_str(), 10) != 0) {
-                pari_eval_mpz(nums[i], lines[i].c_str());
-            }
+int batch_main(int argc, char** argv) {
+    uint64_t start_prime = 0;
+    uint64_t end_prime = 0;
+    bool has_start = false, has_end = false;
+    const char *out_path = NULL;
+    const char *in_path = NULL;
+    const char *prim_path = NULL;
+    bool pure_num = false;
+    const char *expr = NULL;
+    bool do_sort = false;
+    bool do_prove = false;
+    bool do_ecm = false;
+    double tlevel = 0;
+    int pm1B1 = 0;
+    bool out_num = false;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--batch") == 0) continue;
+        if (strcmp(argv[i], "--start") == 0 && i + 1 < argc) { start_prime = strtoull(argv[++i], NULL, 10); has_start = true; continue; }
+        if (strcmp(argv[i], "--end") == 0 && i + 1 < argc) { end_prime = strtoull(argv[++i], NULL, 10); has_end = true; continue; }
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) { out_path = argv[++i]; continue; }
+        if (strcmp(argv[i], "-i") == 0 && i + 1 < argc) { in_path = argv[++i]; continue; }
+        if (strcmp(argv[i], "--primorial") == 0 && i + 1 < argc) { prim_path = argv[++i]; continue; }
+        if (strcmp(argv[i], "--pure-num") == 0) { pure_num = true; continue; }
+        if (strcmp(argv[i], "-s") == 0) { do_sort = true; continue; }
+        if (strcmp(argv[i], "-p") == 0) { do_prove = true; continue; }
+        if (strcmp(argv[i], "--out-num") == 0) { out_num = true; continue; }
+        if (strcmp(argv[i], "--ecm") == 0 && i + 1 < argc) { do_ecm = true; tlevel = atof(argv[++i]); continue; }
+        if (strcmp(argv[i], "--pm1") == 0 && i + 1 < argc) { do_ecm = true; pm1B1 = atoi(argv[++i]); continue; }
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            fprintf(stderr, "Usage: batch --batch [--start S] [--end E] [-i infile] [-o outfile] [--primorial primfile] [--ecm T] [--pm1 B1] [-s] [-p] [expression]\n");
+            return 0;
         }
-        strcpy(strs[i], lines[i].c_str());
+        if (argv[i][0] != '-') { expr = argv[i]; continue; }
+        fprintf(stderr, "Warning: unknown argument %s\n", argv[i]);
     }
-    ensure_pari_close();
-    return 0;
-}
 
-static void to_candidateset(mpz_t *nums, mpz_t *denoms, char **strs, size_t length, CandidateSet &out) {
-    out.items.clear();
-    out.items.resize(length);
-    for (size_t i = 0; i < length; i++) {
-        mpz_set(out.items[i].value.get_mpz_t(), nums[i]);
-        mpz_set(out.items[i].factor.get_mpz_t(), denoms[i]);
-        out.items[i].original_representation = strs[i] ? std::string(strs[i]) : std::string();
-        // keep residual as value and factor as factor (cofactor removed by trial division)
-        // pipeline expects value to be the current candidate number; factor 1 or known factor
-        // For factorized result from trial division: nums[i] is residual, denoms[i] is product of found factors.
-        // We represent this as value = residual, factor = denoms[i] if !=1.
-    }
-}
+    FILE *outf = stdout;
+    if (out_path) { outf = fopen(out_path, "wb"); if (!outf) { fprintf(stderr, "Error: cannot open %s\n", out_path); return 1; } }
 
-static int factor_core(mpz_t *bnums, mpz_t *bdenoms, char **bstrs, size_t length, const BatchInfo &bi,
-                       bool has_start, uint64_t start_prime, uint64_t end_prime,
-                       const std::string &prim_path, CandidateSet &out) {
+    mpz_t *bnums = NULL;
+    mpz_t *bdenoms = NULL;
+    char **bstrs = NULL;
+    size_t length = 0;
+    BatchInfo bi;
+    batch_info_init(bi);
+
     clock_t t_cpu = clock();
     auto t_wct = std::chrono::steady_clock::now();
-    (void)has_start;
 
-    if (!prim_path.empty()) {
-        int rc = run_tree_gcd_on_file_primorial(bnums, bdenoms, length, prim_path.c_str());
-        if (rc != 0) return rc;
+    bool parsed_expr = false;
+    if (expr) {
+        length = evaluate(bnums, bstrs, expr, bi);
+        if (length > 0) {
+            parsed_expr = true;
+            bdenoms = (mpz_t*)malloc(length * sizeof(mpz_t));
+            for (size_t i = 0; i < length; i++) mpz_init_set_ui(bdenoms[i], 1);
+            BATCH_TIMING("evaluation (%zu numbers)", t_cpu, t_wct, length);
+        } else {
+            // not a batch pattern; treat as arbitrary number or fall through to file/stdin
+            // if it looks like a number, handle as single number below
+        }
+    }
+    if (!parsed_expr) {
+        // arbitrary numbers input: from -i file, or single expr as number
+        std::vector<std::string> lines;
+        if (in_path) {
+            std::ifstream inf(in_path, std::ios_base::in | std::ios::binary);
+            if (!inf) { fprintf(stderr, "Error: cannot open %s\n", in_path); return 1; }
+            std::string line;
+            while (std::getline(inf, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.empty()) continue;
+                lines.push_back(line);
+            }
+        } else if (expr) {
+            // single number
+            lines.push_back(std::string(expr));
+        } else {
+            // read stdin
+            std::string line;
+            while (std::getline(std::cin, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.empty()) continue;
+                lines.push_back(line);
+            }
+        }
+        length = lines.size();
+        if (length == 0) { fprintf(stderr, "Error: no input numbers\n"); return 1; }
+        bnums = (mpz_t*)malloc(length * sizeof(mpz_t));
+        bdenoms = (mpz_t*)malloc(length * sizeof(mpz_t));
+        bstrs = (char**)malloc(length * sizeof(char*));
+        for (size_t i = 0; i < length; i++) {
+            mpz_init(bnums[i]);
+            mpz_init_set_ui(bdenoms[i], 1);
+            bstrs[i] = (char*)malloc(lines[i].size() + 64);
+            if (pure_num) {
+                mpz_set_str(bnums[i], lines[i].c_str(), 10);
+                strcpy(bstrs[i], lines[i].c_str());
+            } else {
+                if (mpz_set_str(bnums[i], lines[i].c_str(), 0) != 0) {
+                    mpz_set_str(bnums[i], lines[i].c_str(), 10);
+                }
+                strcpy(bstrs[i], lines[i].c_str());
+            }
+        }
+        bi.type = BATCH_ARBITRARY;
+        BATCH_TIMING("loaded %zu arbitrary numbers", t_cpu, t_wct, length);
+    }
+
+    // Determine prime bounds
+    if (!has_start) start_prime = 0;
+    if (!has_end) {
+        const char *pg = prim_path ? prim_path : getenv("PRIM_GIANT");
+        if (pg && !has_start) {
+            run_tree_gcd_on_file_primorial(bnums, bdenoms, length, pg);
+        } else if (pg && has_start) {
+            fprintf(stderr, "Error: --start given but no --end. Provide --end for prime range.\n");
+            return 1;
+        } else {
+            fprintf(stderr, "Error: no --end prime bound specified (and no PRIM_GIANT primorial file fallback).\n");
+            return 1;
+        }
     } else {
         if (end_prime <= start_prime) { fprintf(stderr, "Error: --end must be > --start\n"); return 1; }
+
         if (bi.type == BATCH_KBNC_K || bi.type == BATCH_KBNC_CA || bi.type == BATCH_KBNC_CB) {
             fprintf(stderr, "Using Algorithm A (streamed primes) for KBNC batch type\n");
             algorithm_a_trial_divide(bnums, bdenoms, length, bi, start_prime, end_prime);
@@ -661,67 +714,53 @@ static int factor_core(mpz_t *bnums, mpz_t *bdenoms, char **bstrs, size_t length
         }
     }
 
-    to_candidateset(bnums, bdenoms, bstrs, length, out);
-    return 0;
-}
-
-int factor_run_formula(const std::string &formula, bool has_start, uint64_t start, uint64_t end,
-                       const std::string &prim_path, CandidateSet &out) {
-    mpz_t *bnums = NULL;
-    mpz_t *bdenoms = NULL;
-    char **bstrs = NULL;
-    size_t length = 0;
-    BatchInfo bi;
-    batch_info_init(bi);
-    clock_t t_cpu = clock();
-    auto t_wct = std::chrono::steady_clock::now();
-
-    length = evaluate(bnums, bstrs, formula.c_str(), bi);
-    if (length > 0) {
-        bdenoms = (mpz_t*)malloc(length * sizeof(mpz_t));
-        for (size_t i = 0; i < length; i++) mpz_init_set_ui(bdenoms[i], 1);
-        BATCH_TIMING("evaluation (%zu numbers)", t_cpu, t_wct, length);
-    } else {
-        // single arbitrary number / expression
-        bnums = (mpz_t*)malloc(sizeof(mpz_t));
-        bdenoms = (mpz_t*)malloc(sizeof(mpz_t));
-        bstrs = (char**)malloc(sizeof(char*));
-        mpz_init(bnums[0]);
-        mpz_init_set_ui(bdenoms[0], 1);
-        bstrs[0] = (char*)malloc(formula.size() + 64);
-        strcpy(bstrs[0], formula.c_str());
-        if (mpz_set_str(bnums[0], formula.c_str(), 10) != 0) {
-            ensure_pari_init();
-            pari_eval_mpz(bnums[0], formula.c_str());
-            ensure_pari_close();
+    if (do_sort || do_prove || do_ecm) {
+        // feed into sort_proof pipeline in-process
+        extern std::vector<mpz_class> nums, gcds;
+        extern std::vector<std::string> strs;
+        extern size_t *indexs;
+        nums.clear(); gcds.clear(); strs.clear();
+        if (indexs) { free(indexs); indexs = NULL; }
+        nums.resize(length);
+        gcds.resize(length);
+        strs.resize(length);
+        for (size_t i = 0; i < length; i++) {
+            mpz_set(nums[i].get_mpz_t(), bnums[i]); // reduced/cofactor after trial division
+            gcds[i] = 1; // no known remaining factor; sort_proof may find more via ECM
+            char *s = NULL;
+            if (mpz_cmp_ui(bdenoms[i], 1) == 0) {
+                s = strdup(bstrs[i]);
+            } else {
+                char *tmp = mpz_get_str(NULL, 10, bdenoms[i]);
+                size_t n = strlen(bstrs[i]) + strlen(tmp) + 8;
+                s = (char*)malloc(n);
+                snprintf(s, n, "(%s)/%s", bstrs[i], tmp);
+                free(tmp);
+            }
+            strs[i] = s;
+            free(s);
         }
-        bi.type = BATCH_ARBITRARY;
-        length = 1;
+        pari_init_opts (1ul<<23, 0, INIT_JMPm | INIT_DFTm | INIT_noIMTm);
+        paristack_setsize (1ul<<23, 1ul<<31);
+        if (sizeof (long int) * CHAR_BIT >= 64)
+            sd_threadsizemax ("1G", d_SILENT);
+        pari_mt_init();
+        std::ostream *out = &std::cout;
+        std::ofstream of;
+        if (out_path) { of.open(out_path, std::ios_base::out | std::ios::binary); out = &of; }
+        int prove_mode = 0;
+        if (do_ecm) prove_mode = -1;
+        else if (do_prove) prove_mode = 1;
+        sort_proof_core(do_sort, prove_mode, tlevel, pm1B1, out_num, *out);
+        if (of.is_open()) of.close();
+        pari_close();
+    } else {
+        output_results(outf, bnums, bdenoms, bstrs, length);
+        if (outf != stdout) fclose(outf);
     }
 
-    int rc = factor_core(bnums, bdenoms, bstrs, length, bi, has_start, start, end, prim_path, out);
     for (size_t i = 0; i < length; i++) { mpz_clear(bnums[i]); mpz_clear(bdenoms[i]); free(bstrs[i]); }
     free(bnums); free(bdenoms); free(bstrs);
     batch_info_clear(bi);
-    return rc;
+    return 0;
 }
-
-int factor_run_file(const std::string &in_path, bool has_start, uint64_t start, uint64_t end,
-                    const std::string &prim_path, CandidateSet &out) {
-    mpz_t *bnums = NULL;
-    mpz_t *bdenoms = NULL;
-    char **bstrs = NULL;
-    size_t length = 0;
-    BatchInfo bi;
-    batch_info_init(bi);
-    bi.type = BATCH_ARBITRARY;
-
-    int rc = load_numbers_from_file(in_path, bnums, bdenoms, bstrs, length, false);
-    if (rc != 0) { batch_info_clear(bi); return rc; }
-    rc = factor_core(bnums, bdenoms, bstrs, length, bi, has_start, start, end, prim_path, out);
-    for (size_t i = 0; i < length; i++) { mpz_clear(bnums[i]); mpz_clear(bdenoms[i]); free(bstrs[i]); }
-    free(bnums); free(bdenoms); free(bstrs);
-    batch_info_clear(bi);
-    return rc;
-}
-
